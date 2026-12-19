@@ -1,11 +1,11 @@
 // Runs the real server code against a real local copy of Cloudflare's database, with a stand-in for Google's keys.
 import { createServer, type Server } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { getPlatformProxy } from 'wrangler';
 import app, { type Env } from './index';
-import { DAILY, MAX_PUSH, PAGE, type Change } from '../src/wire';
+import { DAILY, DAILY_WORK, INVITE_MS, MAX_PHONES, MAX_PUSH, MAX_WORK, PAGE, type Change } from '../src/wire';
 
 const ORIGIN = 'https://salon.test', AUD = 'our-app';
 let env: Env, stop: () => Promise<void>, google: Server, good: CryptoKey, forged: CryptoKey;
@@ -17,11 +17,10 @@ beforeAll(async () => {
   google = createServer((_, r) => r.setHeader('Content-Type', 'application/json').end(JSON.stringify({ keys: [jwk] })));
   await new Promise<void>(r => google.listen(0, '127.0.0.1', r));
   env = { DB: p.env.DB as Env['DB'], GOOGLE_CLIENT_ID: AUD, CERTS_URL: `http://127.0.0.1:${(google.address() as any).port}/` };
-  const sql = readFileSync('migrations/0001_start.sql', 'utf8').replace(/--.*$/gm, '');
-  for (const s of sql.split(';').map(x => x.trim()).filter(Boolean)) await env.DB.prepare(s).run();
+  for (const f of readdirSync('migrations').sort()) for (const s of readFileSync('migrations/' + f, 'utf8').replace(/--.*$/gm, '').split(';').map(x => x.trim()).filter(Boolean)) await env.DB.prepare(s).run();
 }, 60000);
 afterAll(async () => { google?.close(); await stop?.(); });
-beforeEach(async () => { for (const t of ['rec', 'sessions', 'users', 'salons']) await env.DB.prepare(`DELETE FROM ${t}`).run(); });
+beforeEach(async () => { for (const t of ['phones', 'rec', 'sessions', 'users', 'salons']) await env.DB.prepare(`DELETE FROM ${t}`).run(); });
 
 const call = (path: string, init: RequestInit & { cookie?: string } = {}) => app.fetch(new Request(ORIGIN + path, { redirect: 'manual', ...init, headers: { ...(init.cookie && { Cookie: init.cookie }), ...init.headers } }), env);
 const setCookie = (r: Response, name: string) => r.headers.getSetCookie().find(c => c.startsWith(name + '='))?.split(';')[0] || '';
@@ -152,5 +151,120 @@ describe('broken or greedy phones', () => {
     const broken: Env = { ...env, DB: { prepare: () => { throw new Error('D1_ERROR: secret detail'); }, batch: () => { throw new Error('x'); } } };
     const r = await app.fetch(new Request(ORIGIN + '/api/me', { headers: { Cookie: '__Host-sd=' + 'a'.repeat(64) } }), broken);
     expect([r.status, await r.text()]).toEqual([503, '{"error":"later"}']);
+  });
+});
+
+describe('staff phones', () => {
+  const now = Date.now(), DAY = 864e5, body = async (r: Response) => ({ status: r.status, ...await r.json() as any });
+  const khata: Change[] = [
+    [4, { id: 'amit', u: 1, name: 'Amit', cut: 40, pin: '2468' }], [4, { id: 'sonu', u: 1, name: 'Sonu', cut: 55 }],
+    [5, { id: 'cut', u: 1, k: 'cut', icon: 'cut', price: 80, sort: 0 }], [5, { id: 'shave', u: 1, k: 'shave', icon: 'shave', price: 40, sort: 1 }],
+    [3, { id: 'mohan', u: 1, name: 'Mohan', phone: '9876543210' }], [7, { id: 'shop', u: 1, salon: 'Raju Salon', owner: 'Raju', upi: 'raju@ybl' }],
+    [0, { id: 'owners-entry', u: 1, ts: now, items: [], total: 4321, pay: 'cash' }], [0, { id: 'sonus-entry', u: 1, ts: now, items: [], total: 5432, pay: 'cash', staff: 'sonu' }],
+    [1, { id: 'j', u: 1, ts: now, cust: 'mohan', amt: 6543, pay: 'cash' }], [2, { id: 'k', u: 1, ts: now, k: 'rent', amt: 7654 }], [8, { id: '2026-12-18', u: 1, start: 500, out: 0, should: 8765, cash: 8765 }],
+  ];
+  const shop = async (who = 'raju') => { const c = (await signIn(who)).cookie; await sync(c, 0, khata); return c; };
+  const ask = async (owner: string, staff: string) => body(await post('invite', owner, { staff }));
+  const scan = async (code: string) => { const r = await post('join', '', { code }); return { cookie: setCookie(r, '__Host-sd'), ...await body(r) }; };
+  const connect = async (owner: string, staff = '') => scan((await ask(owner, staff)).code);
+  type P = Awaited<ReturnType<typeof scan>>;
+  const work = async (p: P, add: unknown[] = [], since = 0, id = p.id) => body(await post('work', p.cookie, { phone: id, since, add }));
+  const w = (id: string, o: object = {}) => ({ id: id.padEnd(8, '-'), ts: now, items: [{ sid: 'cut', n: 1 }], total: 80, pay: 'cash', ...o });
+  const seen = async (owner: string) => new Map<string, any>((await sync(owner, 0)).rows.filter((r: any) => !r[0]).map((r: any) => [r[1].id.replace(/-+$/, ''), r[1]]));
+
+  it('brings an entry to the owner, marked with the person, the phone and the time', async () => {
+    const owner = await shop(), p = await connect(owner, 'amit'); await work(p, [w('a1')]);
+    expect((await seen(owner)).get('a1')).toMatchObject({ total: 80, pay: 'cash', staff: 'amit', by: p.id, items: [{ sid: 'cut', k: 'cut', price: 80, n: 1 }] }); expect((await seen(owner)).get('a1').at).toBeGreaterThanOrEqual(now);
+  });
+  it('never sends sales, dues, commission, expenses, cash checks or phone numbers to any staff phone', async () => {
+    const owner = await shop();
+    for (const staff of ['amit', '']) {
+      const r = await work(await connect(owner, staff)), all = JSON.stringify(r);
+      expect(r.rows.length).toBeGreaterThan(3); for (const x of ['4321', '5432', '6543', '7654', '8765', '9876543210', 'cut":40', '"cut":55', '2468', '"pin"', 'jama']) expect(all, `${staff || 'counter'}: ${x}`).not.toContain(x);
+      expect(new Set(r.rows.map((x: any) => x[0]))).toEqual(new Set([3, 4, 5, 7])); expect(r.rows.find((x: any) => x[0] === 3)[1]).toMatchObject({ name: 'Mohan', phone: '', tail: '10' });
+      expect(r.rows.filter((x: any) => x[0] === 4).map((x: any) => x[1].name)).toEqual(staff ? ['Amit'] : ['Amit', 'Sonu']);
+    }
+  });
+  it('shows a person their own entries only, and a counter phone none', async () => {
+    const owner = await shop(), amit = await connect(owner, 'amit'), sonu = await connect(owner, 'sonu'), counter = await connect(owner);
+    await work(amit, [w('a1')]); await work(counter, [w('c1', { staff: 'amit' }), w('c2', { staff: 'sonu' })]); const ids = async (p: P) => (await work(p)).rows.filter((r: any) => !r[0]).map((r: any) => r[1].id.replace(/-+$/, ''));
+    expect(await ids(amit)).toEqual(['a1', 'c1']); expect(await ids(sonu)).toEqual(['sonus-entry', 'c2']); expect(await ids(counter)).toEqual([]);
+  });
+  it('does not let a person write under another name, or make up rates, phones, checks or dates', async () => {
+    const owner = await shop(), p = await connect(owner, 'amit');
+    await work(p, [w('a1', { staff: 'sonu', ok: 1, by: 'owner', list: 80, total: 50, at: 1, ts: now + 9 * DAY, items: [{ sid: 'cut', n: 1, price: 50, name: 'Cheap' }] })]); const x = (await seen(owner)).get('a1');
+    expect(x).toMatchObject({ staff: 'amit', by: p.id, total: 50, list: 80, items: [{ price: 80, n: 1 }] }); expect(x.ok).toBeUndefined(); expect(x.items[0].name).toBeUndefined(); expect(x.ts).toBeLessThanOrEqual(Date.now()); expect(x.at).toBeGreaterThanOrEqual(now);
+  });
+  it('holds every udhaar for the owner', async () => {
+    const owner = await shop(), p = await connect(owner, 'amit');
+    await work(p, [w('u1', { pay: 'udhaar', cust: 'mohan' }), w('u2', { pay: 'udhaar', cname: 'Gopal', cphone: '9123456780' }), w('u3', { pay: 'udhaar', cust: 'nobody', cname: 'X' })]); const s = await seen(owner);
+    expect(s.get('u1')).toMatchObject({ wait: 1, cust: 'mohan' }); expect(s.get('u2')).toMatchObject({ wait: 1, cname: 'Gopal', cphone: '9123456780' }); expect(s.get('u3')).toMatchObject({ wait: 1, cname: 'X' }); expect(s.get('u3').cust).toBeUndefined();
+    expect((await sync(owner, 0)).rows.filter((r: any) => r[0] === 3)).toHaveLength(1);
+  });
+  it('lets staff ask for a removal but never change or remove anything', async () => {
+    const owner = await shop(), p = await connect(owner, 'amit'); await work(p, [w('a1')]);
+    await work(p, [w('a1', { total: 10, pay: 'upi', ask: 1 }), w('sonus-entry', { ask: 1 }), w('owners-entry', { ask: 1, total: 1 })]); const s = await seen(owner);
+    expect(s.get('a1')).toMatchObject({ total: 80, pay: 'cash', ask: 1 }); expect(s.get('a1').del).toBeUndefined();
+    expect(s.get('sonus-entry')).toEqual(khata[7][1]); expect(s.get('owners-entry')).toEqual(khata[6][1]);
+  });
+  it('lets a person ask about an entry the counter wrote in their name, and takes a request sent with the entry', async () => {
+    const owner = await shop(), p = await connect(owner, 'amit'), c = await connect(owner); await work(c, [w('c1', { staff: 'amit' }), w('c2', { ask: 1 })]); await work(p, [w('c1', { ask: 1 })]);
+    const s = await seen(owner); expect([s.get('c1').ask, s.get('c2').ask]).toEqual([1, 1]);
+  });
+  it('tells the owner’s phone about each change once, and is safe to send twice', async () => {
+    const owner = await shop(), p = await connect(owner, 'amit'), at = (await me(owner)).seq; await work(p, [w('a1'), w('a2')]); await work(p, [w('a1'), w('a2')]);
+    const r = await sync(owner, at); expect(r.rows.map((x: any) => x[1].id.slice(0, 2))).toEqual(['a1', 'a2']); expect((await sync(owner, r.seq)).rows).toEqual([]);
+    await work(p, [w('a1', { ask: 1 }), w('a2', { ask: 1 })]); const q = await sync(owner, r.seq); expect(q.rows.map((x: any) => [x[1].id.slice(0, 2), x[1].ask])).toEqual([['a1', 1], ['a2', 1]]);
+    await work(p, [w('a1', { ask: 1 })]); expect((await sync(owner, q.seq)).rows).toEqual([]);
+  });
+  it('passes the owner’s decision back to the person', async () => {
+    const owner = await shop(), p = await connect(owner, 'amit'), r = await work(p, [w('u1', { pay: 'udhaar', cust: 'mohan' })]); const x = (await seen(owner)).get('u1'); const { wait, ...yes } = x;
+    await sync(owner, 0, [[0, { ...yes, u: x.u + 1 }]]); const got = (await work(p, [], r.seq)).rows; expect(got).toHaveLength(1); expect(got[0][1].wait).toBeUndefined();
+  });
+  it('opens nothing else to a staff phone', async () => {
+    const owner = await shop(), p = await connect(owner, 'amit');
+    for (const path of ['sync', 'invite', 'unlink', 'erase']) expect((await post(path, p.cookie, { salon: p.salon, since: 0, changes: [], staff: '', id: p.id })).status, path).toBe(403);
+    for (const path of ['me', 'phones']) expect((await call('/api/' + path, { cookie: p.cookie })).status, path).toBe(403); expect((await seen(owner)).size).toBe(2);
+    expect((await post('work', owner, { phone: p.id, since: 0, add: [] })).status).toBe(403); expect((await work(p, [], 0, 'another')).status).toBe(409);
+  });
+  it('connects one phone per QR, for a short time, and only for staff on the list', async () => {
+    const owner = await shop(), q = await ask(owner, 'amit'); expect((await scan(q.code)).status).toBe(200); expect((await scan(q.code)).status).toBe(410);
+    const old = await ask(owner, ''); await env.DB.prepare('UPDATE phones SET made = made - ? WHERE code IS NOT NULL').bind(INVITE_MS + 1000).run(); expect((await scan(old.code)).status).toBe(410);
+    for (const c of ['', 'x', 'a'.repeat(32), null, { a: 1 }]) expect((await post('join', '', { code: c })).status).toBe(410);
+    expect((await ask(owner, 'stranger')).status).toBe(404); const b = (await signIn('other')).cookie; expect((await ask(b, 'amit')).status).toBe(404);
+    const all = JSON.stringify((await env.DB.batch([env.DB.prepare('SELECT * FROM phones')]))[0].results); expect(all).not.toContain(q.code);
+  });
+  it('scanning twice at the same moment connects only one', async () => {
+    const q = await ask(await shop(), ''); expect((await Promise.all([1, 2, 3, 4].map(() => scan(q.code)))).map(r => r.status).sort()).toEqual([200, 410, 410, 410]);
+  });
+  it('switches a phone off at once: by the owner, by a new phone, or when the person leaves', async () => {
+    const owner = await shop(), list = async () => (await (await call('/api/phones', { cookie: owner })).json() as any[]).map(x => x.id); const a = await connect(owner, 'amit'), b = await connect(owner, 'amit'), c = await connect(owner), s = await connect(owner, 'sonu');
+    expect((await work(a)).status).toBe(401); expect(await list()).toEqual(expect.arrayContaining([b.id, c.id, s.id])); expect(await list()).toHaveLength(3);
+    await post('unlink', owner, { id: c.id }); expect((await work(c, [w('late')])).status).toBe(401); expect((await seen(owner)).has('late')).toBe(false);
+    await sync(owner, 0, [[4, { id: 'sonu', u: 99, name: 'Sonu', cut: 55, del: 1 }]]); expect((await work(s)).status).toBe(401); expect((await work(b)).status).toBe(200);
+    await post('logout', b.cookie); expect((await work(b)).status).toBe(401); expect(await list()).toEqual([s.id]);
+  });
+  it('keeps staff phones of different salons apart', async () => {
+    const a = await shop(), b = await shop('other'), p = await connect(a, 'amit'); await work(p, [w('a1'), w('a2', { pay: 'udhaar', cust: 'mohan' })]);
+    expect((await seen(b)).has('a1')).toBe(false); await post('unlink', b, { id: p.id }); expect((await work(p)).status).toBe(200); expect(await (await call('/api/phones', { cookie: b })).json()).toEqual([]);
+    const q = await connect(b, 'amit'); await work(q, [w('a1', { ask: 1, total: 999 })]); expect((await seen(a)).get('a1')).toMatchObject({ total: 80 }); expect((await seen(a)).get('a1').ask).toBeUndefined();
+    await post('erase', a); expect((await work(p)).status).toBe(401); expect((await work(q)).status).toBe(200);
+  });
+  it.each([
+    ['no amount', { total: 0 }], ['a minus amount', { total: -80 }], ['a huge amount', { total: 1e7 }], ['half a rupee', { total: 1.5 }], ['an unknown payment', { pay: 'free' }], ['items that are not a list', { items: 'x' }],
+    ['a minus count', { items: [{ sid: 'cut', n: -3 }] }], ['udhaar for nobody', { pay: 'udhaar' }], ['a wrong phone number', { pay: 'udhaar', cname: 'X', cphone: '123' }], ['a strange id', { id: "x'); DROP" }], ['a long name', { pay: 'udhaar', cname: 'x'.repeat(99) }],
+  ])('refuses %s', async (_, o) => { const owner = await shop(), p = await connect(owner, 'amit'); expect((await work(p, [w('good'), w('bad', o)])).status).toBe(400); expect((await seen(owner)).size).toBe(2); });
+  it('limits how much one staff phone can write, and how many phones there are', async () => {
+    const owner = await shop(), p = await connect(owner, 'amit'); expect((await work(p, Array.from({ length: MAX_WORK + 1 }, (_, i) => w('x' + i)))).status).toBe(400); await work(p, [w('a1')]);
+    await env.DB.prepare('UPDATE phones SET used = ?').bind(DAILY_WORK).run(); expect((await work(p, [w('a2')])).status).toBe(429); expect((await work(p)).status).toBe(200); expect((await sync(owner, 0, [e('mine', 1)])).status).toBe(200);
+    for (let i = 1; i < MAX_PHONES; i++) await connect(owner); expect((await ask(owner, '')).status).toBe(409);
+  });
+  it('lets the counter check a name’s PIN without knowing it', async () => {
+    const owner = await shop(), c = await connect(owner), p = (await work(c)).rows.find((r: any) => r[1].id === 'amit')[1];
+    expect(p.lock).toBe([...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${c.id}:amit:2468`)))].map(b => b.toString(16).padStart(2, '0')).join('')); expect((await work(await connect(owner, 'amit'))).rows.find((r: any) => r[1].id === 'amit')[1].lock).toBeUndefined();
+  });
+  it('gives a staff phone a long customer list in parts', async () => {
+    const owner = await shop(), p = await connect(owner, 'amit'), n = PAGE + 50; for (let i = 0; i < n; i += MAX_PUSH) await sync(owner, 0, Array.from({ length: Math.min(MAX_PUSH, n - i) }, (_, j): Change => [3, { id: 'c' + (i + j), u: 1, name: 'C', phone: '' }]));
+    const ids = new Set<string>(); let since = 0; for (let more = true; more;) { const r = await work(p, [], since); r.rows.forEach((x: any) => x[0] === 3 && ids.add(x[1].id)); since = r.seq; more = r.more; } expect(ids.size).toBe(n + 1);
   });
 });

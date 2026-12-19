@@ -27,8 +27,9 @@ async function write(pairs: [string, unknown][], more?: (s: IDBObjectStore) => v
 }
 
 // ── The online copy ──
-/** Which online khata this phone belongs to. `seq` is how far it has read, `lost` means it has to sign in again. */
-export interface Cloud { salon: number; email: string; seq: number; at: number; lost?: 1 }
+/** Which online khata this phone belongs to. `seq` is how far it has read, `lost` means it has to sign in again.
+ *  `desk` makes it a staff phone: `id` is the phone's number and `staff` whose it is, or empty on the counter. */
+export interface Cloud { salon: number; email: string; seq: number; at: number; lost?: 1; desk?: { id: string; staff: string } }
 export let cloud: Cloud | null = null;
 /** Records changed on this phone that are not online yet, by "kind:id", with the change time. Saved in the same step as the record, so none is forgotten. */
 export let waiting = new Map<string, number>();
@@ -104,10 +105,19 @@ export async function replaceAll(d: Data | null, c: Cloud | null = null, send = 
   const { pin, lang, voice } = data.settings;
   data = d ? { ...d, settings: { ...d.settings, pin } } : { ...blank(), settings: { ...blank().settings, lang, voice } };
   cloud = c; waiting = new Map();
-  const rows = allRows(data), pairs = new Map<string, unknown>(LISTS.filter(l => l !== 'entries').map(l => [l, data[l]]));
-  for (const [k, v] of shardsOf(rows)) pairs.set(k, v);
-  const p = write([...pairs, ['cloud', c], ...(send ? queue(rows) : [])], s => s.clear());
+  const p = write([...everything(), ['cloud', c], ...(send ? queue(allRows(data)) : [])], s => s.clear());
   emit(); changed(); return p;
+}
+const everything = () => {
+  const pairs = new Map<string, unknown>(LISTS.filter(l => l !== 'entries').map(l => [l, data[l]]));
+  for (const [k, v] of shardsOf(allRows(data))) pairs.set(k, v);
+  return pairs;
+};
+/** Keeps only `d` on this phone: a staff phone lets go of old entries. What still has to be sent stays in the queue. */
+export function rewrite(d: Data, c: Cloud) {
+  data = d; cloud = c;
+  const p = write([...everything(), ['cloud', c], ...[...waiting].map(([k, u]): [string, unknown] => ['w:' + k, u])], s => s.clear());
+  emit(); return p;
 }
 
 // ── Words ──
@@ -139,7 +149,7 @@ export const leave = (r: Route) => { if (route.sheet) { after = r; history.back(
 export const back = () => { history.length > 1 ? history.back() : swap({ p: 'home' }); };
 
 // ── Owner lock ──
-export const LOCKED = new Set(['hisaab', 'staff', 'rates', 'backup', 'settings']);
+export const LOCKED = new Set(['hisaab', 'staff', 'rates', 'backup', 'settings', 'check', 'close']);
 let unlocked = false;
 export const isLocked = (p: string) => LOCKED.has(p) && !!data.settings.pin && !unlocked;
 export const unlock = (pin: string) => { if (pin !== data.settings.pin) return false; unlocked = true; if (data.settings.pinReset) setS({ pinReset: 0 }); emit(); return true; };
@@ -150,7 +160,7 @@ export const checkPinReset = () => { const s = data.settings; if (s.pinReset && 
 // ── The entry being written ──
 export interface Draft { items: Record<string, number>; total: number | null; staff: string; pay?: Pay }
 export let draft: Draft = { items: {}, total: null, staff: '' };
-export const newDraft = () => { draft = { items: {}, total: null, staff: data.staff.some(s => s.id === data.settings.lastStaff && !s.del) ? data.settings.lastStaff : '' }; };
+export const newDraft = (who?: string) => { draft = { items: {}, total: null, staff: who ?? (cloud?.desk ? cloud.desk.staff : data.staff.some(s => s.id === data.settings.lastStaff && !s.del) ? data.settings.lastStaff : '') }; };
 export const setDraft = (p: Partial<Draft>) => { draft = { ...draft, ...p }; emit(); };
 
 // ── Short notices ──

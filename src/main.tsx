@@ -5,18 +5,20 @@ import qrcode from 'qrcode-generator';
 import '@fontsource/mukta/latin-500.css'; import '@fontsource/mukta/latin-700.css'; import '@fontsource/mukta/devanagari-500.css'; import '@fontsource/mukta/devanagari-700.css';
 import '@fontsource/baloo-2/latin-700.css'; import '@fontsource/baloo-2/devanagari-700.css';
 import './style.css';
-import { cleanPhone, due, inr, live, makeBackup, okPhone, parseVoice, readBackup, upiLink, type Data, type Entry, type Jama, type Kharcha, type Pay } from './core';
+import { cleanPhone, due, inr, live, makeBackup, okPhone, parseVoice, readBackup, upiLink, type Data, type Entry, type Jama, type Kharcha, type Pay, type Staff } from './core';
 import { SPEECH, type Key } from './i18n';
 import { Ic, Pic, Wa } from './icons';
-import { check, chooseJoin, dropJoin, eraseAll, finishSignIn, foundShop, restoreFile, signOut } from './cloud';
-import { back, checkPinReset, cloud, data, draft, emit, fdate, go, isLocked, label, leave, load, note, put, route, say, setDraft, setPin, setS, sheet, t, toast, useApp } from './store';
+import { CheckPage, ClosePage, DrawerSheet, flags, keepIt, LinkSheet, sayYes, unlinkPhone, via } from './check';
+import { check, chooseJoin, code, dropJoin, eraseAll, finishSignIn, foundShop, restoreFile, signOut } from './cloud';
+import { DeskDone, DeskHome, DeskOff, DeskPick, DeskRec, DeskSettings, JoinShop, WhoSheet } from './desk';
+import { back, checkPinReset, cloud, data, draft, emit, fdate, go, isLocked, label, leave, load, note, put, route, say, setDraft, setPin, setS, sheet, swap, t, toast, useApp } from './store';
 import { canSpeak, chosen, cust, CustPage, draftTotal, hello, Hisaab, Home, itemsText, More, NewEntry, Offers, openNew, Rates, Safe, salon, SettingsPage, SignIn, StaffPage, StockPage, Udhaar, Welcome } from './screens';
 import { Field, Lock, Pad, PinPad, Sheet, Top } from './ui';
 
 // ── Writing an entry ──
-function save(pay: Pay, custId?: string) {
+function save(pay: Pay, custId?: string, who?: { cname: string; cphone: string }) {
   const total = draftTotal();
-  const [id] = put(['entries', { ts: Date.now(), items: chosen(), total, pay, ...(draft.staff && { staff: draft.staff }), ...(custId && { cust: custId }) }]);
+  const [id] = put(['entries', { ts: Date.now(), items: chosen(), total, pay, ...(draft.staff && { staff: draft.staff }), ...(custId && { cust: custId }), ...who, ...(cloud?.desk && pay === 'udhaar' && { wait: 1 as const }) }]);
   if (draft.staff !== data.settings.lastStaff) setS({ lastStaff: draft.staff });
   say(t(`said_${pay}`, { a: total })); navigator.vibrate?.(40);
   leave({ p: 'home', sheet: 'done', sa: { id } });
@@ -38,8 +40,10 @@ function RecSheet({ l, id }: { l: 'entries' | 'jama' | 'kharcha'; id: string }) 
   const r = (data[l] as (Entry | Jama | Kharcha)[]).find(x => x.id === id); if (!r) return null;
   const e = l === 'entries' ? r as Entry : null, amt = e ? e.total : (r as Jama).amt, c = cust((r as Entry).cust), st = data.staff.find(s => s.id === (r as Entry).staff);
   const flip = () => { const { del, ...rest } = r; put([l, del ? rest : { ...rest, del: 1 }] as any); toast(del ? 'saved' : 'struck'); back(); };
-  return <Sheet title={fdate(r.ts, { day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' })}><div class={`recd ${r.del ? 'cutout' : ''}`}><strong>{inr(amt)}</strong><p>{e ? itemsText(e) : l === 'jama' ? t('repaid') : t(`k_${(r as Kharcha).k}` as Key)}</p>{(c || st) && <p class="mut">{[c?.name, st?.name].filter(Boolean).join(' · ')}</p>}</div>
-    {e && !e.del && !e.old && <BillBtn e={e} />}<button class="btn line" onClick={flip}><Ic n={r.del ? 'undo' : 'x'} />{t(r.del ? 'unstrike' : 'strike')}</button></Sheet>;
+  return <Sheet title={fdate(r.ts, { day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' })}><div class={`recd ${r.del ? 'cutout' : ''}`}><strong>{inr(amt)}</strong><p>{e ? itemsText(e) : l === 'jama' ? t('repaid') : t(`k_${(r as Kharcha).k}` as Key)}</p>{(c || st || e?.cname) && <p class="mut">{[c?.name || e?.cname, st?.name].filter(Boolean).join(' · ')}</p>}{e?.by && <p class="mut">{via(e)}</p>}{e && flags(e).map(f => <p key={f} class="flag">{f}</p>)}</div>
+    {e && !e.del && e.wait && <button class="btn cash" onClick={() => { sayYes(e); back(); }}><Ic n="tick" />{t('yesOk')}</button>}
+    {e && !e.del && e.ask && <button class="btn cash" onClick={() => { keepIt(e); back(); }}><Ic n="tick" />{t('keepIt')}</button>}
+    {e && !e.del && !e.old && !e.wait && <BillBtn e={e} />}<button class="btn line" onClick={flip}><Ic n={r.del ? 'undo' : 'x'} />{t(r.del ? 'unstrike' : 'strike')}</button></Sheet>;
 }
 
 function Pick({ mode, entry: eid, cust: cid }: { mode: 'udhaar' | 'bill' | 'old' | 'phone'; entry?: string; cust?: string }) {
@@ -70,7 +74,7 @@ function Pick({ mode, entry: eid, cust: cid }: { mode: 'udhaar' | 'bill' | 'old'
 
 function Qr() {
   const total = draftTotal(), q = qrcode(0, 'M'); q.addData(upiLink(data.settings.upi, salon(), total)); q.make();
-  return <Sheet title={t('scanPay')}><div class="qr"><strong>{inr(total)}</strong><div role="img" aria-label="UPI QR" dangerouslySetInnerHTML={{ __html: q.createSvgTag({ cellSize: 4, margin: 8, scalable: true }) }} /><small>{data.settings.upi}</small></div><p class="mut mid">{t('checkMoney')}</p><button class="btn upi" onClick={() => save('upi')}><Ic n="tick" />{t('gotMoney')}</button></Sheet>;
+  return <Sheet title={t('scanPay')}><div class="qr"><strong>{inr(total)}</strong><div role="img" aria-label="UPI QR" dangerouslySetInnerHTML={{ __html: q.createSvgTag({ cellSize: 4, margin: 8, scalable: true }) }} /><small>{data.settings.upi}</small></div><p class="mut mid">{t(cloud?.desk ? 'deskUpi' : 'checkMoney')}</p><button class="btn upi" onClick={() => save('upi')}><Ic n="tick" />{t('gotMoney')}</button></Sheet>;
 }
 
 function Voice() {
@@ -105,9 +109,14 @@ function JamaSheet({ cust: c }: { cust: string }) {
 }
 
 function StaffForm({ id }: { id?: string }) {
-  const s = data.staff.find(x => x.id === id), [name, set] = useState(s?.name || ''), [cut, setCut] = useState(s?.cut ?? 40);
-  return <Sheet title={s ? s.name : t('addStaff')}><form class="stack" onSubmit={e => { e.preventDefault(); if (!name.trim()) return toast('needName', true); put(['staff', { ...s, name: name.trim(), cut }]); toast('saved'); back(); }}>
+  const s = data.staff.find(x => x.id === id), [name, set] = useState(s?.name || ''), [cut, setCut] = useState(s?.cut ?? 40), [pin, setCode] = useState(s?.pin || '');
+  const save = (e: Event) => {
+    e.preventDefault(); if (!name.trim()) return toast('needName', true); if (pin && pin.length < 4) return toast('pinShort', true);
+    const { pin: _, ...was } = s || {} as Partial<Staff>; put(['staff', { ...was, name: name.trim(), cut, ...(pin && { pin }) }]); toast('saved'); back();
+  };
+  return <Sheet title={s ? s.name : t('addStaff')}><form class="stack" onSubmit={save}>
     <Field label={t('name')} value={name} onInput={(e: any) => set(e.target.value)} maxLength={30} /><div class="field"><span>{t('cut')}</span><span class="step wide"><button type="button" aria-label="−5" onClick={() => setCut(Math.max(0, cut - 5))}><Ic n="minus" /></button><b>{cut}%</b><button type="button" aria-label="+5" onClick={() => setCut(Math.min(100, cut + 5))}><Ic n="plus" /></button></span></div>
+    <Field label={t('deskPin')} hint={t('deskPinWhy')} value={pin} onInput={(e: any) => setCode(e.target.value.replace(/\D/g, '').slice(0, 4))} inputmode="numeric" />
     <button class="btn sun">{t('save')}</button>{s && <button type="button" class="link red" onClick={() => sheet('drop', { l: 'staff', id: s.id })}>{t('remove')}</button>}</form></Sheet>;
 }
 function NameNumber({ kind }: { kind: 'svc' | 'stock' }) {
@@ -144,12 +153,17 @@ function Join() {
 
 function Sheets() {
   const a = route.sa || {};
+  if (cloud?.desk) switch (route.sheet) {
+    case 'done': return <DeskDone key={a.id} id={a.id} />; case 'rec': return <DeskRec id={a.id} />; case 'pick': return <DeskPick save={save} />; case 'who': return <WhoSheet key={a.id} id={a.id} />; case 'desk': return <DeskSettings />;
+    case 'out': return <Ask title={t('leaveShop')} text={t('sureLeave')} yes="ok" on={signOut} />; case 'qr': case 'voice': case 'total': break; default: return null;
+  }
   switch (route.sheet) {
     case 'done': return <Done key={a.id} id={a.id} />; case 'rec': return <RecSheet {...a} />; case 'pick': return <Pick {...a} />; case 'qr': return <Qr />; case 'voice': return <Voice />;
     case 'total': return <Sheet title={t('total')}><Pad start={draftTotal()} foot={v => <button class="btn sun" disabled={!v} onClick={() => { setDraft({ total: v }); back(); }}>{t('ok')}</button>} /></Sheet>;
     case 'old': return <Sheet title={`${t('oldDueShort')} · ${cust(a.cust)?.name || ''}`}><Pad foot={v => <button class="btn sun" disabled={!v} onClick={() => { put(['entries', { ts: Date.now(), items: [], total: v, pay: 'udhaar', cust: a.cust, old: 1 }]); toast('saved'); back(); }}>{t('save')}</button>} /></Sheet>;
     case 'price': { const s = data.services.find(x => x.id === a.id); return s ? <Sheet title={label(s)}><Pad start={s.price} foot={v => <button class="btn sun" disabled={!v} onClick={() => { put(['services', { ...s, price: v }]); toast('saved'); back(); }}>{t('save')}</button>} /></Sheet> : null; }
     case 'jama': return <JamaSheet {...a} />; case 'kharcha': return <KharchaSheet {...a} />; case 'staff': return <StaffForm {...a} />; case 'svc': return <NameNumber kind="svc" />; case 'stock': return <NameNumber kind="stock" />; case 'pin': return <PinSheet />;
+    case 'drawer': return <DrawerSheet key={a.what} {...a} />; case 'link': return <LinkSheet {...a} />; case 'unlink': return <Ask title={t('switchOff')} text={t('sureOff')} yes="ok" on={() => unlinkPhone(a.id)} />;
     case 'drop': { const x = (data as any)[a.l].find((r: any) => r.id === a.id); return x ? <Ask title={label(x)} text="" yes="remove" on={() => { put([a.l, { ...x, del: 1 }] as any); back(); }} /> : null; }
     case 'restore': return <Ask title={t('restore')} text={t(cloud && data.settings.ready ? 'sureFill' : 'sureRestore')} yes="ok" on={() => { if (incoming) restoreFile(incoming).then(ok => ok && toast('saved')); incoming = null; leave({ p: 'home' }); }} />;
     case 'out': return <Ask title={t('signOut')} text={t('sureOut')} yes="ok" on={signOut} />; case 'join': return <Join />;
@@ -159,20 +173,27 @@ function Sheets() {
 }
 
 // ── App ──
-const PAGES: Record<string, () => any> = { home: Home, new: () => <NewEntry pay={pay} />, udhaar: Udhaar, cust: CustPage, hisaab: Hisaab, more: More, staff: StaffPage, rates: Rates, stock: StockPage, offers: Offers, backup: Backup, settings: SettingsPage };
+const PAGES: Record<string, () => any> = { home: Home, new: () => <NewEntry pay={pay} />, udhaar: Udhaar, cust: CustPage, hisaab: Hisaab, more: More, staff: StaffPage, rates: Rates, stock: StockPage, offers: Offers, backup: Backup, settings: SettingsPage, check: CheckPage, close: ClosePage };
 const TABS: [string, string, Key][] = [['home', 'book', 'khata'], ['udhaar', 'udhaar', 'udhaar'], ['new', 'plus', 'newEntry'], ['hisaab', 'chart', 'hisaab'], ['more', 'grid', 'more']];
 const tab = (p: string) => p === 'new' ? openNew() : p === route.p ? scrollTo(0, 0) : p === 'home' ? back() : route.p === 'home' ? go(p) : leave({ p });
 function App() {
   useApp(); const P = PAGES[route.p] || Home, tabs = TABS.some(x => x[0] === route.p && x[0] !== 'new');
   useEffect(() => { document.documentElement.lang = data.settings.lang; });
   const toastEl = <div class={`toast ${note ? 'on' : ''} ${note?.bad ? 'bad' : ''}`} role="status">{note?.text}</div>;
+  if (code) return <><JoinShop code={code} />{toastEl}</>;
+  if (cloud?.desk) return cloud.lost ? <><DeskOff />{toastEl}</> : <><div class="app" key={route.p}>{route.p === 'new' ? <NewEntry pay={pay} /> : <DeskHome />}</div><Sheets />{toastEl}</>;
   if (!data.settings.ready) return <><Welcome /><RestoreBtn cls="link lt fixed" /><Sheets />{toastEl}</>;
   return <><div class="app" key={route.p + (route.a || '')}>{isLocked(route.p) ? <Lock /> : <P />}</div>
     {tabs && <nav class="tabs" aria-label="SalonDesk">{TABS.map(([p, i, k]) => <button key={p} class={p === 'new' ? 'plus' : ''} aria-current={route.p === p ? 'page' : undefined} onClick={() => tab(p)}><span><Ic n={i} s={p === 'new' ? 34 : 26} /></span>{t(k)}</button>)}</nav>}
     {!isLocked(route.p) && <Sheets />}{toastEl}</>;
 }
 
-load().finally(() => { checkPinReset(); render(<App />, document.getElementById('app')!); finishSignIn().then(check); });
+load().finally(() => {
+  checkPinReset();
+  // A half-written entry has lost its name after a restart, so a staff phone begins at its first page.
+  if (cloud?.desk) swap({ p: 'home' });
+  render(<App />, document.getElementById('app')!); finishSignIn().then(() => check());
+});
 // Past midnight, or back from another app: show the right day.
 let day = new Date().toDateString();
 const wake = () => { if (document.hidden) return; checkPinReset(); const d = new Date().toDateString(); if (d !== day) { day = d; emit(); } check(); };

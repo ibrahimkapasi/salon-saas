@@ -5,22 +5,30 @@ export type Lang = 'hi' | 'bho' | 'mr' | 'en';
 /** `u` is the last change time and `del` marks a struck-out record. Both are what lets several phones share one khata. */
 export interface Rec { id: string; u: number; del?: 1 }
 export interface Service extends Rec { k?: string; name?: string; icon: string; price: number; sort: number }
-export interface Staff extends Rec { name: string; cut: number }
-export interface Customer extends Rec { name: string; phone: string }
+/** `pin` is asked for on the counter phone. The counter phone itself only gets `lock`, a fingerprint of it. */
+export interface Staff extends Rec { name: string; cut: number; pin?: string; lock?: string }
+/** On a staff phone the number is left out and `tail` holds its last two digits, to tell two Rajus apart. */
+export interface Customer extends Rec { name: string; phone: string; tail?: string }
 export interface Item { sid: string; k?: string; name?: string; price: number; n: number }
-/** `old` is a due carried over from the paper diary: it is owed, but it is not a sale made in the app. */
-export interface Entry extends Rec { ts: number; items: Item[]; total: number; pay: Pay; staff?: string; cust?: string; old?: 1 }
+/** `old` is a due carried over from the paper diary: it is owed, but it is not a sale made in the app.
+ *  The rest is for entries from a staff phone: `by` is the phone, `at` when it reached the server, `list` the price on the rate list if another amount was taken.
+ *  `wait` is udhaar the owner has not agreed to yet (for a new person, `cname` and `cphone`), `ask` a wish to have it struck out, `ok` means the owner has checked it. */
+export interface Entry extends Rec { ts: number; items: Item[]; total: number; pay: Pay; staff?: string; cust?: string; old?: 1; by?: string; at?: number; list?: number; wait?: 1; ask?: 1; ok?: 1; cname?: string; cphone?: string }
+/** One day's cash check. The id is the day. `start` was in the drawer already, `out` was taken from it, `cash` is what was counted. */
+export interface Close extends Rec { start: number; out: number; should: number; cash?: number }
 export interface Jama extends Rec { ts: number; cust: string; amt: number; pay: 'cash' | 'upi' }
 export interface Kharcha extends Rec { ts: number; k: string; amt: number; staff?: string }
 export interface Stock extends Rec { name: string; qty: number; low: number }
 export interface Settings { lang: Lang; salon: string; owner: string; upi: string; voice: boolean; pin: string; pinReset: number; started: number; ready: boolean; ratesSeen: boolean; backed: number; lastStaff: string; shopU: number }
-export interface Data { entries: Entry[]; jama: Jama[]; kharcha: Kharcha[]; customers: Customer[]; staff: Staff[]; services: Service[]; stock: Stock[]; settings: Settings }
-export const LISTS = ['entries', 'jama', 'kharcha', 'customers', 'staff', 'services', 'stock'] as const;
+export interface Data { entries: Entry[]; jama: Jama[]; kharcha: Kharcha[]; customers: Customer[]; staff: Staff[]; services: Service[]; stock: Stock[]; closes: Close[]; settings: Settings }
+export const LISTS = ['entries', 'jama', 'kharcha', 'customers', 'staff', 'services', 'stock', 'closes'] as const;
 export type ListName = typeof LISTS[number];
 
 export const TRIAL_DAYS = 30, PRICE = 399, DAY = 864e5;
 export const uid = () => crypto.randomUUID();
 export const live = <T extends Rec>(a: T[]) => a.filter(x => !x.del);
+/** Entries that count. Udhaar from a staff phone counts only once the owner has agreed to it. */
+export const counted = (d: Data) => d.entries.filter(x => !x.del && !x.wait);
 export const sum = <T>(a: T[], f: (x: T) => number) => a.reduce((s, x) => s + f(x), 0);
 export const inr = (n: number) => (n < 0 ? '−' : '') + '₹' + Math.abs(Math.round(n)).toLocaleString('en-IN');
 export const dayStart = (ts: number) => { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -33,7 +41,7 @@ export const okUpi = (s: string) => /^[\w.-]{2,}@[a-zA-Z][\w.-]+$/.test(s);
 /** From `from` up to, but not including, `to`. An old due paid back is money received, not a new sale. */
 export function totals(d: Data, from: number, to = Infinity) {
   const on = (x: { ts: number }) => x.ts >= from && x.ts < to;
-  const e = live(d.entries).filter(x => on(x) && !x.old), j = live(d.jama).filter(on), k = live(d.kharcha).filter(on);
+  const e = counted(d).filter(x => on(x) && !x.old), j = live(d.jama).filter(on), k = live(d.kharcha).filter(on);
   const by = (p: Pay) => sum(e.filter(x => x.pay === p), x => x.total);
   const cash = by('cash') + sum(j.filter(x => x.pay === 'cash'), x => x.amt);
   const upi = by('upi') + sum(j.filter(x => x.pay === 'upi'), x => x.amt);
@@ -42,25 +50,66 @@ export function totals(d: Data, from: number, to = Infinity) {
 }
 
 export const due = (d: Data, cust: string) =>
-  sum(live(d.entries).filter(e => e.cust === cust && e.pay === 'udhaar'), e => e.total) - sum(live(d.jama).filter(j => j.cust === cust), j => j.amt);
+  sum(counted(d).filter(e => e.cust === cust && e.pay === 'udhaar'), e => e.total) - sum(live(d.jama).filter(j => j.cust === cust), j => j.amt);
 export const dues = (d: Data) => live(d.customers).map(c => ({ c, amt: due(d, c.id) })).filter(x => x.amt > 0).sort((a, b) => b.amt - a.amt);
 
+/** Their share grows only from entries the owner wrote or has checked. `open` is the work still to be checked. */
 export function staffMonth(d: Data, s: Staff, now: number) {
-  const from = monthStart(now), e = live(d.entries).filter(x => x.staff === s.id && x.ts >= from), work = sum(e, x => x.total);
-  const earned = Math.round(work * s.cut / 100), paid = sum(live(d.kharcha).filter(k => k.staff === s.id && k.ts >= from), k => k.amt);
-  return { count: e.length, work, earned, paid, left: earned - paid };
+  const from = monthStart(now), e = counted(d).filter(x => x.staff === s.id && x.ts >= from), work = sum(e, x => x.total), open = sum(e.filter(x => !checked(x)), x => x.total);
+  const earned = Math.round((work - open) * s.cut / 100), paid = sum(live(d.kharcha).filter(k => k.staff === s.id && k.ts >= from), k => k.amt);
+  return { count: e.length, work, open, earned, paid, left: earned - paid };
+}
+
+// ── The owner's check on entries from staff phones ──
+export const checked = (e: Entry) => !e.by || !!e.ok;
+export const dayKey = (ts: number) => { const d = new Date(ts), p = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+export const dayOf = (key: string) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d).getTime(); };
+/** Anything about an entry the owner should look at twice. */
+export const odd = (e: Entry) => ({ list: e.list !== undefined && e.list !== e.total ? e.list : undefined, late: !!e.at && dayStart(e.at) !== dayStart(e.ts) });
+
+/** Everything that waits for the owner: udhaar to agree to, entries staff want removed, and days not checked yet. */
+export function waitingFor(d: Data) {
+  const e = live(d.entries), days = new Map<string, Entry[]>();
+  for (const x of e) if (!x.wait && !checked(x)) { const k = dayKey(x.ts); days.set(k, [...(days.get(k) || []), x]); }
+  return { udhaar: e.filter(x => x.wait && !x.ask), asks: e.filter(x => x.ask), days: [...days].sort(([a], [b]) => a < b ? 1 : -1) };
+}
+
+/** What a staff phone still holds: a person's last two days, or the counter's last few of today. Unsent entries always stay. */
+export function deskKeep(list: Entry[], counter: boolean, unsent: (id: string) => boolean, now: number) {
+  const day = dayStart(now), last = new Set(list.filter(e => e.ts >= day).sort((a, b) => b.ts - a.ts).slice(0, 5).map(e => e.id));
+  return list.filter(e => unsent(e.id) || (counter ? last.has(e.id) : e.ts >= addDays(day, -1)));
+}
+
+/** The owner says yes to an udhaar. A new person is matched by phone number first, so nobody ends up in the khata twice. */
+export function agree(d: Data, e: Entry, id: string = uid()): { entry: Entry; customer?: Omit<Customer, 'u'> } {
+  const { wait, cname, cphone, ...left } = e, rest: Entry = { ...left, ok: 1 }, known = e.cust && d.customers.some(c => c.id === e.cust && !c.del);
+  if (known) return { entry: rest };
+  const name = (cname || '').trim() || '?', same = live(d.customers).find(c => cphone ? c.phone === cphone : !c.phone && c.name.trim().toLowerCase() === name.toLowerCase());
+  return same ? { entry: { ...rest, cust: same.id } } : { entry: { ...rest, cust: id }, customer: { id, name, phone: cphone || '' } };
+}
+
+/** One day's work per person, with the owner under ''. */
+export function dayWork(d: Data, from: number) {
+  const m = new Map<string, Entry[]>(); for (const x of counted(d)) if (!x.old && x.ts >= from && x.ts < addDays(from, 1)) m.set(x.staff || '', [...(m.get(x.staff || '') || []), x]);
+  return [...m].map(([staff, list]) => ({ staff, list: list.sort((a, b) => a.ts - b.ts), total: sum(list, x => x.total) })).sort((a, b) => b.total - a.total);
+}
+/** What the cash drawer should hold at the end of a day. `out` starts as the day's expenses, but rent paid from the bank never left the drawer, so it can be changed. */
+export function drawer(d: Data, from: number, start?: number, out?: number) {
+  const x = totals(d, from, addDays(from, 1)), key = dayKey(from), c = live(d.closes).find(c => c.id === key), before = live(d.closes).filter(c => c.id < key).sort((a, b) => a.id < b.id ? 1 : -1)[0];
+  const s = start ?? c?.start ?? before?.start ?? 0, o = out ?? c?.out ?? x.spent;
+  return { start: s, cash: x.cash, out: o, should: s + x.cash - o, upi: x.upi, done: c };
 }
 
 export function topServices(d: Data, from: number, to: number) {
   const m = new Map<string, { item: Item; n: number }>();
-  for (const e of live(d.entries)) if (e.ts >= from && e.ts < to) for (const i of e.items) {
+  for (const e of counted(d)) if (e.ts >= from && e.ts < to) for (const i of e.items) {
     const key = i.k || i.name || '', x = m.get(key) || { item: i, n: 0 };
     x.n += i.n; m.set(key, x);
   }
   return [...m.values()].sort((a, b) => b.n - a.n);
 }
 
-export const lastVisit = (d: Data, cust: string) => live(d.entries).reduce((m, e) => e.cust === cust && !e.old && e.ts > m ? e.ts : m, 0);
+export const lastVisit = (d: Data, cust: string) => counted(d).reduce((m, e) => e.cust === cust && !e.old && e.ts > m ? e.ts : m, 0);
 export const trialLeft = (started: number, now: number) => Math.max(0, TRIAL_DAYS - Math.round((dayStart(now) - dayStart(started)) / DAY));
 export const upiLink = (pa: string, pn: string, am: number) => `upi://pay?pa=${encodeURIComponent(pa).replace('%40', '@')}&pn=${encodeURIComponent(pn)}&am=${am.toFixed(2)}&cu=INR`;
 export const waLink = (phone: string, text: string) => `https://wa.me/${phone ? '91' + phone : ''}?text=${encodeURIComponent(text)}`;
@@ -137,18 +186,18 @@ PRESET.unisex = [...PRESET.gents, ...PRESET.ladies.filter(([k]) => !PRESET.gents
 export const preset = (type: string, now: number): Service[] => PRESET[type].map(([k, price], i) => ({ id: uid(), u: now, k, icon: k, price, sort: i }));
 
 export const blank = (): Data => ({
-  entries: [], jama: [], kharcha: [], customers: [], staff: [], services: [], stock: [],
+  entries: [], jama: [], kharcha: [], customers: [], staff: [], services: [], stock: [], closes: [],
   settings: { lang: 'hi', salon: '', owner: '', upi: '', voice: true, pin: '', pinReset: 0, started: 0, ready: false, ratesSeen: false, backed: 0, lastStaff: '', shopU: 0 },
 });
 /** The PIN stays out of the file, because the file gets sent around on WhatsApp. */
-export const makeBackup = (d: Data, now: number) => JSON.stringify({ app: 'salondesk', v: 1, at: now, data: { ...d, settings: { ...d.settings, pin: '', pinReset: 0 } } });
+export const makeBackup = (d: Data, now: number) => JSON.stringify({ app: 'salondesk', v: 1, at: now, data: { ...d, staff: d.staff.map(({ pin, ...s }) => s), settings: { ...d.settings, pin: '', pinReset: 0 } } });
 /** Accepts a file only when every list is really a list of records, so a wrong file can never replace the khata. */
 export function readBackup(text: string): Data | null {
   try {
     const o = JSON.parse(text), b = blank();
     if (o?.app !== 'salondesk' || !o.data?.settings?.ready) return null;
     for (const k of LISTS) {
-      const a = o.data[k];
+      const a = k === 'closes' ? o.data[k] ?? [] : o.data[k]; // older files have no cash checks
       if (!Array.isArray(a) || a.some(x => typeof x?.id !== 'string')) return null;
       (b as any)[k] = a;
     }
@@ -162,25 +211,25 @@ export function readBackup(text: string): Data | null {
 export const shopRec = (s: Settings) => ({ id: 'shop', u: s.shopU, salon: s.salon, owner: s.owner, upi: s.upi });
 const text = (x: unknown) => typeof x === 'string' ? x : '';
 
-/** Adds records from another phone. The newer version of a record wins. Also says which records really changed. */
-export function absorb(d: Data, rows: Change[]): { data: Data; changed: Change[] } {
+/** Adds records from another phone. The newer version of a record wins. Also says which records really changed. On a staff phone the server is always right (`force`). */
+export function absorb(d: Data, rows: Change[], force = false): { data: Data; changed: Change[] } {
   const next: any = { ...d }, changed: Change[] = [], at = new Map<string, Map<string, number>>();
   for (const c of rows) {
     const l = KINDS[c[0]], r: any = c[1]; if (!l || typeof r?.id !== 'string') continue;
     if (l === 'shop') {
-      if (r.u >= d.settings.shopU) { next.settings = { ...next.settings, salon: text(r.salon), owner: text(r.owner), upi: text(r.upi), shopU: r.u }; changed.push(c); }
+      if (force || r.u >= d.settings.shopU) { next.settings = { ...next.settings, salon: text(r.salon), owner: text(r.owner), upi: text(r.upi), shopU: r.u }; changed.push(c); }
       continue;
     }
     if (!at.has(l)) { next[l] = [...next[l]]; at.set(l, new Map(next[l].map((x: Rec, i: number) => [x.id, i]))); }
     const pos = at.get(l)!, i = pos.get(r.id);
     if (i === undefined) { pos.set(r.id, next[l].length); next[l].push(r); changed.push(c); }
-    else if (r.u >= next[l][i].u) { next[l][i] = r; changed.push(c); }
+    else if (force || r.u >= next[l][i].u) { next[l][i] = r; changed.push(c); }
   }
   return { data: next, changed };
 }
 
 /** Everything in a khata, ready to send. */
-export const allRows = (d: Data): Change[] => [...LISTS.flatMap((l, k) => (d[l] as Rec[]).map(r => [k, r] as Change)), [KINDS.indexOf('shop'), shopRec(d.settings)]];
+export const allRows = (d: Data): Change[] => [...LISTS.flatMap(l => (d[l] as Rec[]).map(r => [KINDS.indexOf(l), r] as Change)), [KINDS.indexOf('shop'), shopRec(d.settings)]];
 
 /** What `extra` would add to `base`. The same haircut, person or phone number is matched up, so joining two khatas does not make doubles. */
 export function joinRows(base: Data, extra: Data): Change[] {
@@ -194,8 +243,8 @@ export function joinRows(base: Data, extra: Data): Change[] {
   match(base.staff, extra.staff, (x, y) => low(x.name) === low(y.name));
   match(base.stock, extra.stock, (x, y) => low(x.name) === low(y.name));
   const to = (id?: string) => id && (same.get(id) || id), out: Change[] = [];
-  LISTS.forEach((l, k) => {
-    const have = new Map((base[l] as Rec[]).map(x => [x.id, x.u]));
+  LISTS.forEach(l => {
+    const k = KINDS.indexOf(l), have = new Map((base[l] as Rec[]).map(x => [x.id, x.u]));
     for (const r of extra[l] as any[]) {
       if (same.has(r.id) || (have.get(r.id) ?? -1) >= (r.u || 0)) continue;
       out.push([k, { ...r, u: r.u || 0, ...(r.cust && { cust: to(r.cust) }), ...(r.staff && { staff: to(r.staff) }), ...(r.items && { items: r.items.map((i: Item) => ({ ...i, sid: to(i.sid) })) }) }]);

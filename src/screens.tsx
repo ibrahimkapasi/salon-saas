@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
-import { addDays, dayStart, due, dues, inr, lastVisit, live, monthStart, preset, PRICE, DAY, staffMonth, sum, topServices, totals, trialLeft, TRIAL_DAYS, waLink, okPhone, okUpi, type Customer, type Entry, type Jama, type Kharcha, type ListName } from './core';
+import { addDays, dayKey, dayStart, drawer, due, dues, inr, lastVisit, live, monthStart, preset, PRICE, DAY, staffMonth, sum, topServices, totals, trialLeft, TRIAL_DAYS, waitingFor, waLink, okPhone, okUpi, type Customer, type Entry, type Jama, type Kharcha, type ListName } from './core';
+import { anyStaff, CounterCard, flags, PhoneRow } from './check';
 import { Google, Ic, Pic, Wa } from './icons';
 import { LANGS, type Key } from './i18n';
 import { cloud, data, draft, fdate, go, install, installEvt, isIos, label, loc, newDraft, put, route, say, setDraft, setS, sheet, standalone, swap, t, toast, waiting } from './store';
@@ -45,25 +46,27 @@ export const itemsText = (e: Entry) => e.old ? t('oldDueShort') : e.items.map(i 
 export function Line({ l, r, day }: Row & { day?: boolean }) {
   const when = day ? fdate(r.ts) : new Intl.DateTimeFormat(loc(), { hour: 'numeric', minute: '2-digit', hour12: true }).format(r.ts).replace(/\s?[ap]\.?m\.?/i, '');
   const e = l === 'entries' ? r as Entry : null, j = l === 'jama' ? r as Jama : null, k = l === 'kharcha' ? r as Kharcha : null;
-  const who = e ? cust(e.cust)?.name : j ? cust(j.cust)?.name : data.staff.find(s => s.id === k!.staff)?.name;
-  const by = e?.staff && data.staff.find(s => s.id === e.staff)?.name;
+  const who = e ? cust(e.cust)?.name || e.cname : j ? cust(j.cust)?.name : data.staff.find(s => s.id === k!.staff)?.name;
+  const by = e?.staff && e.staff !== cloud?.desk?.staff && data.staff.find(s => s.id === e.staff)?.name, marks = e ? flags(e) : [];
   return <li class={r.del ? 'cutout' : ''}><button class="line" onClick={() => sheet('rec', { l, id: r.id })}><time>{when}</time>
     <span class="pics">{e ? (e.items.length ? e.items.slice(0, 2).map(i => <Pic key={i.sid} n={i.k || 'other'} s={34} />) : <Pic n={e.old ? 'bag' : 'other'} s={34} />) : <Pic n={j ? 'bag' : k!.k === 'other' ? 'bag' : k!.k} s={34} />}</span>
-    <span class="what"><b>{e ? itemsText(e) : j ? t('repaid') : t(`k_${k!.k}` as Key)}</b>{(who || by) && <small>{[who, by].filter(Boolean).join(' · ')}</small>}</span>
-    <span class="sumup"><b class={k ? 'out' : ''}>{k ? '−' : ''}{inr(e ? e.total : j ? j.amt : k!.amt)}</b><i class={`stamp ${e ? e.pay : j ? j.pay : 'out'}`}>{t(e ? e.pay : j ? j.pay : 'spent')}</i></span></button></li>;
+    <span class="what"><b>{e ? itemsText(e) : j ? t('repaid') : t(`k_${k!.k}` as Key)}</b>{(who || by) && <small>{[who, by].filter(Boolean).join(' · ')}</small>}{marks.map(m => <small key={m} class="flag">{m}</small>)}</span>
+    <span class="sumup"><b class={k ? 'out' : ''}>{k ? '−' : ''}{inr(e ? e.total : j ? j.amt : k!.amt)}</b><i class={`stamp ${e ? e.pay : j ? j.pay : 'out'}`}>{t(e ? e.wait ? 'waitOk' : e.pay : j ? j.pay : 'spent')}</i></span></button></li>;
 }
 
 /** Tells the owner, without being asked, whether the khata is safe online. */
 export const Safe = () => <p class={`safe ${waiting.size ? 'mut' : 'ok'}`}><Ic n={waiting.size ? 'cloud' : 'tick'} s={20} />{waiting.size ? t('pending', { n: waiting.size }) : t('allSafe')}</p>;
 
 export function Home() {
-  const now = Date.now(), x = totals(data, dayStart(now)), rows = rowsFor(dayStart(now)), s = data.settings;
+  const now = Date.now(), x = totals(data, dayStart(now)), rows = rowsFor(dayStart(now)), s = data.settings, w = waitingFor(data), asks = w.udhaar.length + w.asks.length, late = w.days.find(([k]) => k < dayKey(now));
   return <><header class="cover cover-bg"><div class="who"><h1>{salon()}</h1><span>{fdate(now, { weekday: 'long', day: 'numeric', month: 'long' })}</span></div>
     <p>{t('received')}</p><strong class="huge">{inr(x.received)}</strong>
     <dl class="split"><div class="cash"><dt>{t('cash')}</dt><dd>{inr(x.cash)}</dd></div><div class="upi"><dt>{t('upi')}</dt><dd>{inr(x.upi)}</dd></div><div class="udhaar"><dt>{t('udhaar')}</dt><dd>{inr(x.udhaar)}</dd></div></dl></header>
     <main class="sheetpage">
       {!!s.pinReset && <div class="tip warn"><Ic n="lock" /><span>{t('resetOn')}</span><button onClick={() => setS({ pinReset: 0 })}>{t('stop')}</button></div>}
       {cloud?.lost && <button class="tip warn" onClick={() => go('backup')}><Ic n="cloud" /><span>{t('signAgain')}</span><Ic n="fwd" /></button>}
+      {asks > 0 && <button class="tip warn" onClick={() => go('check')}><Ic n="udhaar" /><span>{t('waitN', { n: asks })}</span><Ic n="fwd" /></button>}
+      {late && <button class="tip" onClick={() => go('close', late[0])}><Ic n="book" /><span>{t('closeLate', { d: fdate(late[1][0].ts) })}</span><Ic n="fwd" /></button>}
       {!s.ratesSeen ? <button class="tip" onClick={() => go('rates')}><Ic n="tag" /><span>{t('checkRates')}</span><Ic n="fwd" /></button>
         : !cloud && data.entries.length >= 3 ? <button class="tip" onClick={() => go('backup')}><Ic n="cloud" /><span>{t('signTitle')}</span><Ic n="fwd" /></button>
           : installEvt && rows.length > 0 ? <button class="tip" onClick={install}><Ic n="phone" /><span>{t('install')}</span><Ic n="fwd" /></button> : null}
@@ -79,9 +82,11 @@ export const canSpeak = 'SpeechRecognition' in window || 'webkitSpeechRecognitio
 export function NewEntry({ pay }: { pay: (p: 'cash' | 'upi' | 'udhaar') => void }) {
   const staff = live(data.staff), total = draftTotal();
   const bump = (id: string, by: number) => { const items = { ...draft.items, [id]: Math.max(0, (draft.items[id] || 0) + by) }; if (!items[id]) delete items[id]; setDraft({ items, total: null }); };
-  return <><Top title={t('whatDone')} /><main class="new">
+  // On the counter phone the name tapped a moment ago stays in sight.
+  const desk = cloud?.desk, who = desk && !desk.staff && (data.staff.find(s => s.id === draft.staff)?.name || data.settings.owner || t('owner'));
+  return <><Top title={who || t('whatDone')} /><main class="new">
     {canSpeak && <button class="speak" onClick={() => sheet('voice')}><span class="mic"><Ic n="mic" s={28} /></span><span><b>{t('speak')}</b><small>{t('sayLike')}</small></span></button>}
-    {staff.length > 0 && <div class="by"><span>{t('whoDid')}</span><div class="chips">{[{ id: '', name: t('me') }, ...staff].map(s => <button key={s.id} aria-pressed={draft.staff === s.id} onClick={() => setDraft({ staff: s.id })}>{s.name}</button>)}</div></div>}
+    {!desk && staff.length > 0 && <div class="by"><span>{t('whoDid')}</span><div class="chips">{[{ id: '', name: t('me') }, ...staff].map(s => <button key={s.id} aria-pressed={draft.staff === s.id} onClick={() => setDraft({ staff: s.id })}>{s.name}</button>)}</div></div>}
     <div class="tiles">{live(data.services).sort((a, b) => a.sort - b.sort).map(s => { const n = draft.items[s.id] || 0;
       return <div key={s.id} class={`tile ${n ? 'on' : ''}`}><button onClick={() => bump(s.id, 1)} aria-pressed={n > 0}><Pic n={s.icon} s={54} /><b>{label(s)}</b><span>{inr(s.price)}</span></button>
         {n > 0 && <><i class="cnt" aria-label={String(n)}>{n > 1 ? n : <Ic n="tick" s={18} />}</i><button class="less" onClick={() => bump(s.id, -1)} aria-label={`${t('remove')} ${label(s)}`}><Ic n="minus" s={20} /></button></>}</div>; })}
@@ -116,6 +121,7 @@ export function Hisaab() {
   const x = totals(data, from, to), top = topServices(data, from, to).slice(0, 5), most = top[0]?.n || 1;
   const name = seg === 'd1' ? fdate(from, { weekday: 'short', day: 'numeric', month: 'short' }) : seg === 'd7' ? `${fdate(from)} – ${fdate(addDays(to, -1))}` : fdate(from, { month: 'long', year: 'numeric' });
   const end = seg === 'd30' ? Math.min(to, addDays(d0, 1)) : to, days = [6, 5, 4, 3, 2, 1, 0].map(i => { const a = addDays(end, -1 - i); return { a, v: totals(data, a, addDays(a, 1)).sales }; }), max = Math.max(1, ...days.map(d => d.v));
+  const shut = seg === 'd1' ? drawer(data, from).done : undefined, gap = shut?.cash === undefined ? 0 : shut.cash - shut.should;
   const spent = rowsFor(from, to).filter(r => r.l === 'kharcha');
   const msg = `*${salon()}*\n${name}\n\n${t('gotIn')}: ${inr(x.received)}\n  ${t('cash')}: ${inr(x.cash)}\n  ${t('upi')}: ${inr(x.upi)}\n${t('udhaar')}: ${inr(x.udhaar)}\n${t('spent')}: ${inr(x.spent)}\n*${t('left')}: ${inr(x.left)}*`;
   return <><header class="cover slim cover-bg"><Seg label={t('hisaab')} v={seg} on={v => { setSeg(v); setOff(0); }} opts={[['d1', t('d1')], ['d7', t('d7')], ['d30', t('d30')]]} />
@@ -124,6 +130,8 @@ export function Hisaab() {
     <main class="sheetpage"><dl class="sums"><div><dt>{t('gotIn')}</dt><dd>{inr(x.received)}</dd></div><div class="sub"><dt>{t('cash')}</dt><dd>{inr(x.cash)}</dd></div><div class="sub"><dt>{t('upi')}</dt><dd>{inr(x.upi)}</dd></div>
       <div><dt>{t('spent')}</dt><dd class="out">−{inr(x.spent)}</dd></div><div class="fin"><dt>{t('left')}</dt><dd>{inr(x.left)}</dd></div><div class="aside"><dt>{t('udhaar')}</dt><dd class="owe">{inr(x.udhaar)}</dd></div><div class="aside"><dt>{t('customers')}</dt><dd>{x.count}</dd></div></dl>
       <div class="duo"><button class="btn line" onClick={() => sheet('kharcha')}><Ic n="plus" />{t('addSpent')}</button><a class="btn wa" target="_blank" rel="noopener" href={waLink('', msg)}><Wa />{t('send')}</a></div>
+      {seg === 'd1' && anyStaff() && <><button class="btn line" onClick={() => go('close', dayKey(from))}><Ic n="rupee" />{t('closeDay')}</button>
+        {shut && <p class={`safe ${gap < 0 ? 'owe' : 'ok'}`}><Ic n={gap ? 'rupee' : 'tick'} s={20} />{shut.cash === undefined ? t('dayClosed') : gap ? t(gap < 0 ? 'cashShort' : 'cashExtra', { a: inr(Math.abs(gap)) }) : t('cashOk')}</p>}</>}
       {seg !== 'd1' || x.count ? <section><h2>{t('last7')}</h2><div class="bars" role="img" aria-label={days.map(d => `${fdate(d.a)} ${inr(d.v)}`).join(', ')}>{days.map(d => <div key={d.a} class={d.a === from && seg === 'd1' ? 'on' : ''}><small>{!d.v ? '' : d.v >= 1e5 ? `₹${(d.v / 1e5).toFixed(1)}L` : inr(d.v)}</small><i style={{ height: `${d.v / max * 100}%` }} /><span>{fdate(d.a, { weekday: 'short' })}</span></div>)}</div></section> : null}
       {top.length > 0 && <section><h2>{t('topSvc')}</h2><ul class="tops">{top.map(({ item, n }) => <li key={item.sid}><Pic n={item.k || 'other'} s={36} /><span><b>{label(item)}</b><i style={{ width: `${n / most * 100}%` }} /></span><b>{n}</b></li>)}</ul></section>}
       {spent.length > 0 && <section><h2>{t('spent')}</h2><ol class="lines">{spent.map(r => <Line key={r.r.id} {...r} day={seg !== 'd1'} />)}</ol></section>}</main></>;
@@ -144,9 +152,9 @@ export function StaffPage() {
   const list = live(data.staff), now = Date.now();
   return <><Top title={t('staff')} /><main class="sheetpage">{list.length ? list.map(s => { const m = staffMonth(data, s, now);
     return <section key={s.id} class="card"><div class="hd"><i class="ini">{[...s.name][0]}</i><b>{s.name}</b><button class="link" onClick={() => sheet('staff', { id: s.id })}>{s.cut}% <Ic n="pen" s={18} /></button></div>
-      <dl class="sums"><div class="sub"><dt>{t('work')}</dt><dd>{inr(m.work)}</dd></div><div class="sub"><dt>{t('earned')}</dt><dd>{inr(m.earned)}</dd></div><div class="sub"><dt>{t('paidOut')}</dt><dd>{inr(m.paid)}</dd></div><div class="fin"><dt>{t('give')}</dt><dd>{inr(m.left)}</dd></div></dl>
-      <button class="btn line" onClick={() => sheet('kharcha', { k: 'staff', staff: s.id })}><Ic n="rupee" />{t('payStaff')}</button></section>; }) : <Empty pic="staff"><p>{t('noStaff')}</p></Empty>}
-    <button class="btn sun" onClick={() => sheet('staff')}><Ic n="plus" />{t('addStaff')}</button></main></>;
+      <dl class="sums"><div class="sub"><dt>{t('work')}</dt><dd>{inr(m.work)}</dd></div>{m.open > 0 && <div class="sub"><dt>{t('unsure')}</dt><dd><button class="price" onClick={() => go('check')}>{inr(m.open)}<Ic n="fwd" s={18} /></button></dd></div>}<div class="sub"><dt>{t('earned')}</dt><dd>{inr(m.earned)}</dd></div><div class="sub"><dt>{t('paidOut')}</dt><dd>{inr(m.paid)}</dd></div><div class="fin"><dt>{t('give')}</dt><dd>{inr(m.left)}</dd></div></dl>
+      <button class="btn line" onClick={() => sheet('kharcha', { k: 'staff', staff: s.id })}><Ic n="rupee" />{t('payStaff')}</button><PhoneRow staff={s.id} /></section>; }) : <Empty pic="staff"><p>{t('noStaff')}</p></Empty>}
+    <button class="btn sun" onClick={() => sheet('staff')}><Ic n="plus" />{t('addStaff')}</button><CounterCard /></main></>;
 }
 export function Rates() {
   if (!data.settings.ratesSeen) queueMicrotask(() => setS({ ratesSeen: true }));
