@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "salondesk",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Keeps our own error lines, but not a log of every visit.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  // The app itself is plain files, which are free and unlimited. Only /api/ runs code.
+  "assets": { "directory": "dist", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "salondesk", "database_id": "2d8ebe7d-3442-4db8-b047-947a3ab57408", "migrations_dir": "migrations" }],
+  // The Google client id is public: every sign-in page shows it. Sign-in here needs no secret.
+  "vars": { "GOOGLE_CLIENT_ID": "813402762858-81irlrccf2flajg6uacg09p49vmsfo7j.apps.googleusercontent.com" }
+}

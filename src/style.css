@@ -55,6 +55,7 @@ small { font-size: 15px; } i { font-style: normal; } .ic, .pic { flex: none; dis
 .btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 58px; padding: 8px 16px; border-radius: var(--r); font-weight: 700; font-size: 19px; line-height: 1.2; text-align: center; background: var(--c, var(--sun)); color: #fff; }
 .btn.sun { background: var(--sun); color: var(--pen); } .btn.wa { background: var(--wa); } .btn.red { background: var(--udhaar); }
 .btn.line { background: none; color: var(--pen); box-shadow: inset 0 0 0 2px var(--pen); }
+.btn.goog { background: #fff; color: var(--pen); box-shadow: inset 0 0 0 2px #8C97B0; } .safe { display: flex; align-items: center; justify-content: center; gap: 8px; text-align: center; font-weight: 700; } .card .safe { justify-content: flex-start; text-align: left; } .mail { overflow-wrap: anywhere; color: var(--soft); }
 .btn.sm { width: auto; min-height: 46px; padding: 6px 14px; font-size: 17px; gap: 6px; } .btn:disabled { opacity: .4; }
 .btn:active, .pay:active, .tile > button:first-child:active, .keys button:active, .note:active { transform: translateY(2px) scale(.985); }
 .duo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

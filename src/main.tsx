@@ -8,8 +8,9 @@ import './style.css';
 import { cleanPhone, due, inr, live, makeBackup, okPhone, parseVoice, readBackup, upiLink, type Data, type Entry, type Jama, type Kharcha, type Pay } from './core';
 import { SPEECH, type Key } from './i18n';
 import { Ic, Pic, Wa } from './icons';
-import { back, checkPinReset, data, draft, emit, fdate, go, isLocked, label, leave, load, note, put, replaceAll, route, say, setDraft, setPin, setS, sheet, t, toast, useApp } from './store';
-import { canSpeak, chosen, cust, CustPage, draftTotal, hello, Hisaab, Home, itemsText, More, NewEntry, Offers, openNew, Rates, salon, SettingsPage, StaffPage, StockPage, Udhaar, Welcome } from './screens';
+import { check, chooseJoin, dropJoin, eraseAll, finishSignIn, foundShop, restoreFile, signOut } from './cloud';
+import { back, checkPinReset, cloud, data, draft, emit, fdate, go, isLocked, label, leave, load, note, put, route, say, setDraft, setPin, setS, sheet, t, toast, useApp } from './store';
+import { canSpeak, chosen, cust, CustPage, draftTotal, hello, Hisaab, Home, itemsText, More, NewEntry, Offers, openNew, Rates, Safe, salon, SettingsPage, SignIn, StaffPage, StockPage, Udhaar, Welcome } from './screens';
 import { Field, Lock, Pad, PinPad, Sheet, Top } from './ui';
 
 // ── Writing an entry ──
@@ -131,7 +132,15 @@ async function sendBackup() {
     setS({ backed: Date.now() }); toast('saved');
   } catch (x: any) { if (x?.name !== 'AbortError') toast('notSaved', true); }
 }
-const Backup = () => <><Top title={t('backup')} /><main class="sheetpage"><section class="card"><p>{t('backupWhy')}</p>{!!data.settings.backed && <p class="mut">{t('lastBackup', { d: fdate(data.settings.backed, { day: 'numeric', month: 'long' }) })}</p>}<button class="btn sun" onClick={sendBackup}><Ic n="cloud" />{t('makeBackup')}</button></section><RestoreBtn cls="btn line" /></main></>;
+const Backup = () => <><Top title={t('backup')} /><main class="sheetpage"><section class="card"><h2>{t('signTitle')}</h2>{cloud && !cloud.lost ? <><Safe /><p class="mail">{cloud.email}</p><button class="link" onClick={() => sheet('out')}>{t('signOut')}</button></> : <><p>{t(cloud ? 'signAgain' : 'signWhy')}</p>{cloud && <p class="mail">{cloud.email}</p>}<SignIn text={t('signIn')} /></>}<a class="link" href="/privacy" target="_blank" rel="noopener">{t('privacy')}</a></section>
+  <section class="card"><h2>{t('fileTitle')}</h2><p>{t(cloud ? 'fileWhy' : 'backupWhy')}</p>{!!data.settings.backed && <p class="mut">{t('lastBackup', { d: fdate(data.settings.backed, { day: 'numeric', month: 'long' }) })}</p>}<button class="btn line" onClick={sendBackup}><Ic n="book" />{t('makeBackup')}</button></section><RestoreBtn cls="btn line" /></main></>;
+
+/** This phone has entries and the Google account already has a khata: ask once, in plain words. */
+function Join() {
+  const [f] = useState(foundShop); useEffect(() => dropJoin, []); if (!f) return null;
+  return <Sheet title={t('joinTitle')}><p class="ask">{t('joinAsk', { s: f.name, n: f.mine })}</p><button class="btn sun" onClick={() => chooseJoin(true)}><Ic n="plus" />{t('joinYes')}</button>
+    <button class="btn line" onClick={() => chooseJoin(false)}>{t('joinNo')}</button><p class="mut mid">{t('joinLoss', { n: f.mine })}</p></Sheet>;
+}
 
 function Sheets() {
   const a = route.sa || {};
@@ -142,8 +151,9 @@ function Sheets() {
     case 'price': { const s = data.services.find(x => x.id === a.id); return s ? <Sheet title={label(s)}><Pad start={s.price} foot={v => <button class="btn sun" disabled={!v} onClick={() => { put(['services', { ...s, price: v }]); toast('saved'); back(); }}>{t('save')}</button>} /></Sheet> : null; }
     case 'jama': return <JamaSheet {...a} />; case 'kharcha': return <KharchaSheet {...a} />; case 'staff': return <StaffForm {...a} />; case 'svc': return <NameNumber kind="svc" />; case 'stock': return <NameNumber kind="stock" />; case 'pin': return <PinSheet />;
     case 'drop': { const x = (data as any)[a.l].find((r: any) => r.id === a.id); return x ? <Ask title={label(x)} text="" yes="remove" on={() => { put([a.l, { ...x, del: 1 }] as any); back(); }} /> : null; }
-    case 'restore': return <Ask title={t('restore')} text={t('sureRestore')} yes="ok" on={() => { if (incoming) replaceAll(incoming).then(() => toast('saved')); incoming = null; leave({ p: 'home' }); }} />;
-    case 'erase': return <Ask title={t('erase')} text={t('sureErase')} yes="erase" on={() => { replaceAll(null); leave({ p: 'home' }); }} />;
+    case 'restore': return <Ask title={t('restore')} text={t(cloud && data.settings.ready ? 'sureFill' : 'sureRestore')} yes="ok" on={() => { if (incoming) restoreFile(incoming).then(ok => ok && toast('saved')); incoming = null; leave({ p: 'home' }); }} />;
+    case 'out': return <Ask title={t('signOut')} text={t('sureOut')} yes="ok" on={signOut} />; case 'join': return <Join />;
+    case 'erase': return <Ask title={t('erase')} text={t(cloud ? 'sureEraseAll' : 'sureErase')} yes="erase" on={eraseAll} />;
   }
   return null;
 }
@@ -162,10 +172,10 @@ function App() {
     {!isLocked(route.p) && <Sheets />}{toastEl}</>;
 }
 
-load().finally(() => { checkPinReset(); render(<App />, document.getElementById('app')!); });
+load().finally(() => { checkPinReset(); render(<App />, document.getElementById('app')!); finishSignIn().then(check); });
 // Past midnight, or back from another app: show the right day.
 let day = new Date().toDateString();
-const wake = () => { if (document.hidden) return; checkPinReset(); const d = new Date().toDateString(); if (d !== day) { day = d; emit(); } };
+const wake = () => { if (document.hidden) return; checkPinReset(); const d = new Date().toDateString(); if (d !== day) { day = d; emit(); } check(); };
 setInterval(wake, 60000); document.addEventListener('visibilitychange', wake);
 // A new version is put in place only while the app is in the background, never in the middle of an entry.
 const update = registerSW({ onNeedRefresh() { const f = () => { if (document.hidden) update(true); }; document.addEventListener('visibilitychange', f); } });

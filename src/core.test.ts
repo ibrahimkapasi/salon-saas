@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { blank, cleanPhone, dues, inr, lastVisit, makeBackup, monthStart, okPhone, okUpi, parseVoice, preset, readBackup, staffMonth, topServices, totals, trialLeft, upiLink, waLink, type Data } from './core';
+import { absorb, allRows, blank, cleanPhone, dues, inr, joinRows, lastVisit, makeBackup, monthStart, okPhone, okUpi, parseVoice, preset, readBackup, staffMonth, topServices, totals, trialLeft, upiLink, waLink, type Data } from './core';
 import { T } from './i18n';
+import { KINDS, type Change } from './wire';
 
 const now = new Date(2026, 11, 19, 15).getTime(), r = (id: string) => ({ id, u: 0 });
 const cut = { sid: 'x', k: 'cut', price: 80, n: 1 };
@@ -60,6 +61,35 @@ describe('input', () => {
   it('whatsapp text survives the link', () => expect(new URL(waLink('9876543210', 'नमस्ते & ₹120')).searchParams.get('text')).toBe('नमस्ते & ₹120'));
   it('backup comes back whole, without the PIN', () => { const b = readBackup(makeBackup(d(), now))!; expect(b.entries).toEqual(d().entries); expect(b.settings.pin).toBe(''); expect(b.settings.salon).toBe('Raju'); });
   it.each(['x', '{}', '[]', 'null', '{"app":"salondesk","data":{"settings":{"ready":true}}}', '{"app":"salondesk","data":{"settings":{"ready":true},"entries":[1],"jama":[],"kharcha":[],"customers":[],"staff":[],"services":[],"stock":[]}}'])('refuses a wrong backup file: %s', t => expect(readBackup(t)).toBeNull());
+});
+
+describe('several phones', () => {
+  const kind = (k: typeof KINDS[number]) => KINDS.indexOf(k), shop = { ...blank().settings, salon: 'Raju', shopU: 5 };
+  it('rebuilds the same khata on a new phone, without the PIN', () => {
+    const x = { ...d(), settings: { ...d().settings, shopU: 9, upi: 'raju@ybl' } }, y = absorb(blank(), allRows(x)).data;
+    for (const l of ['entries', 'jama', 'kharcha', 'customers', 'staff'] as const) expect(y[l], l).toEqual(x[l]);
+    expect([y.settings.salon, y.settings.upi, y.settings.pin]).toEqual(['Raju', 'raju@ybl', '']); expect(JSON.stringify(allRows({ ...x, settings: { ...x.settings, pin: '7777' } }))).not.toMatch(/pin|7777/);
+  });
+  it('takes a newer version, keeps its own when that is newer, and reports only real changes', () => {
+    const x = d(); x.customers[0].u = 10;
+    const older: Change = [kind('customers'), { id: 'c1', u: 9, name: 'Old', phone: '' }], newer: Change = [kind('customers'), { id: 'c1', u: 11, name: 'New', phone: '' }];
+    expect(absorb(x, [older])).toMatchObject({ changed: [], data: { customers: [{ name: 'Raju' }] } });
+    const r = absorb(x, [older, newer, [99, { id: 'q', u: 1 }]]); expect([r.changed, r.data.customers.map(c => c.name), x.customers[0].name]).toEqual([[newer], ['New'], 'Raju']);
+  });
+  it('joins two khatas without doubling services, customers or staff', () => {
+    const base: Data = { ...blank(), settings: shop, services: preset('gents', 1), customers: [{ id: 'A', u: 1, name: 'Raju', phone: '9876543210' }], staff: [{ id: 'S', u: 1, name: 'amit ', cut: 50 }] };
+    const extra: Data = { ...d(), services: [...preset('gents', 2), { ...r('own'), name: 'Keratin', icon: 'other', price: 900, sort: 20 }] }; extra.entries[0].items = [{ ...cut, sid: extra.services[0].id }];
+    extra.customers.push({ ...r('c2'), name: 'Raju', phone: '' });
+    const j = absorb(base, joinRows(base, extra)).data;
+    expect([j.services.length, j.customers.map(c => c.id), j.staff.map(x => x.id)]).toEqual([9, ['A', 'c2'], ['S']]);
+    expect(j.entries).toHaveLength(5); expect(j.entries[0]).toMatchObject({ staff: 'S', items: [{ sid: base.services[0].id }] });
+    expect(dues(j).map(x => [x.c.id, x.amt])).toEqual([['A', 200]]); expect(j.settings.salon).toBe('Raju');
+    expect(totals(j, 0)).toEqual(totals(extra, 0));
+  });
+  it('joins nothing the second time', () => { const x = d(), base = absorb(blank(), joinRows(blank(), x)).data; expect(joinRows(base, x)).toEqual([]); });
+  it('does not match two people who only share a name', () => {
+    const one = (id: string): Data => ({ ...blank(), customers: [{ ...r(id), name: 'Raju', phone: '' }] }); expect(joinRows(one('a'), one('b'))).toHaveLength(1);
+  });
 });
 
 describe('languages', () => {

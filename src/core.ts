@@ -1,7 +1,8 @@
 // Money and record rules. No UI in here, so every rule can be tested.
+import { KINDS, type Change } from './wire';
 export type Pay = 'cash' | 'upi' | 'udhaar';
 export type Lang = 'hi' | 'bho' | 'mr' | 'en';
-/** `u` is the last change time and `del` marks a struck-out record. Both are there so a later cloud sync can merge phones. */
+/** `u` is the last change time and `del` marks a struck-out record. Both are what lets several phones share one khata. */
 export interface Rec { id: string; u: number; del?: 1 }
 export interface Service extends Rec { k?: string; name?: string; icon: string; price: number; sort: number }
 export interface Staff extends Rec { name: string; cut: number }
@@ -12,7 +13,7 @@ export interface Entry extends Rec { ts: number; items: Item[]; total: number; p
 export interface Jama extends Rec { ts: number; cust: string; amt: number; pay: 'cash' | 'upi' }
 export interface Kharcha extends Rec { ts: number; k: string; amt: number; staff?: string }
 export interface Stock extends Rec { name: string; qty: number; low: number }
-export interface Settings { lang: Lang; salon: string; owner: string; upi: string; voice: boolean; pin: string; pinReset: number; started: number; ready: boolean; ratesSeen: boolean; backed: number; lastStaff: string }
+export interface Settings { lang: Lang; salon: string; owner: string; upi: string; voice: boolean; pin: string; pinReset: number; started: number; ready: boolean; ratesSeen: boolean; backed: number; lastStaff: string; shopU: number }
 export interface Data { entries: Entry[]; jama: Jama[]; kharcha: Kharcha[]; customers: Customer[]; staff: Staff[]; services: Service[]; stock: Stock[]; settings: Settings }
 export const LISTS = ['entries', 'jama', 'kharcha', 'customers', 'staff', 'services', 'stock'] as const;
 export type ListName = typeof LISTS[number];
@@ -137,7 +138,7 @@ export const preset = (type: string, now: number): Service[] => PRESET[type].map
 
 export const blank = (): Data => ({
   entries: [], jama: [], kharcha: [], customers: [], staff: [], services: [], stock: [],
-  settings: { lang: 'hi', salon: '', owner: '', upi: '', voice: true, pin: '', pinReset: 0, started: 0, ready: false, ratesSeen: false, backed: 0, lastStaff: '' },
+  settings: { lang: 'hi', salon: '', owner: '', upi: '', voice: true, pin: '', pinReset: 0, started: 0, ready: false, ratesSeen: false, backed: 0, lastStaff: '', shopU: 0 },
 });
 /** The PIN stays out of the file, because the file gets sent around on WhatsApp. */
 export const makeBackup = (d: Data, now: number) => JSON.stringify({ app: 'salondesk', v: 1, at: now, data: { ...d, settings: { ...d.settings, pin: '', pinReset: 0 } } });
@@ -154,4 +155,51 @@ export function readBackup(text: string): Data | null {
     b.settings = { ...b.settings, ...o.data.settings };
     return b;
   } catch { return null; }
+}
+
+// ── Several phones, one khata ──
+/** The part of the settings that belongs to the salon, not to one phone. The PIN and the language stay on each phone. */
+export const shopRec = (s: Settings) => ({ id: 'shop', u: s.shopU, salon: s.salon, owner: s.owner, upi: s.upi });
+const text = (x: unknown) => typeof x === 'string' ? x : '';
+
+/** Adds records from another phone. The newer version of a record wins. Also says which records really changed. */
+export function absorb(d: Data, rows: Change[]): { data: Data; changed: Change[] } {
+  const next: any = { ...d }, changed: Change[] = [], at = new Map<string, Map<string, number>>();
+  for (const c of rows) {
+    const l = KINDS[c[0]], r: any = c[1]; if (!l || typeof r?.id !== 'string') continue;
+    if (l === 'shop') {
+      if (r.u >= d.settings.shopU) { next.settings = { ...next.settings, salon: text(r.salon), owner: text(r.owner), upi: text(r.upi), shopU: r.u }; changed.push(c); }
+      continue;
+    }
+    if (!at.has(l)) { next[l] = [...next[l]]; at.set(l, new Map(next[l].map((x: Rec, i: number) => [x.id, i]))); }
+    const pos = at.get(l)!, i = pos.get(r.id);
+    if (i === undefined) { pos.set(r.id, next[l].length); next[l].push(r); changed.push(c); }
+    else if (r.u >= next[l][i].u) { next[l][i] = r; changed.push(c); }
+  }
+  return { data: next, changed };
+}
+
+/** Everything in a khata, ready to send. */
+export const allRows = (d: Data): Change[] => [...LISTS.flatMap((l, k) => (d[l] as Rec[]).map(r => [k, r] as Change)), [KINDS.indexOf('shop'), shopRec(d.settings)]];
+
+/** What `extra` would add to `base`. The same haircut, person or phone number is matched up, so joining two khatas does not make doubles. */
+export function joinRows(base: Data, extra: Data): Change[] {
+  const same = new Map<string, string>(), low = (s?: string) => (s || '').trim().toLowerCase();
+  const match = <T extends Rec>(b: T[], e: T[], is: (x: T, y: T) => boolean) => {
+    const ids = new Set(b.map(x => x.id));
+    for (const x of e) if (!ids.has(x.id)) { const y = live(b).find(y => is(x, y)); if (y) same.set(x.id, y.id); }
+  };
+  match(base.services, extra.services, (x, y) => x.k ? x.k === y.k : !y.k && low(x.name) === low(y.name));
+  match(base.customers, extra.customers, (x, y) => !!x.phone && x.phone === y.phone);
+  match(base.staff, extra.staff, (x, y) => low(x.name) === low(y.name));
+  match(base.stock, extra.stock, (x, y) => low(x.name) === low(y.name));
+  const to = (id?: string) => id && (same.get(id) || id), out: Change[] = [];
+  LISTS.forEach((l, k) => {
+    const have = new Map((base[l] as Rec[]).map(x => [x.id, x.u]));
+    for (const r of extra[l] as any[]) {
+      if (same.has(r.id) || (have.get(r.id) ?? -1) >= (r.u || 0)) continue;
+      out.push([k, { ...r, u: r.u || 0, ...(r.cust && { cust: to(r.cust) }), ...(r.staff && { staff: to(r.staff) }), ...(r.items && { items: r.items.map((i: Item) => ({ ...i, sid: to(i.sid) })) }) }]);
+    }
+  });
+  return out;
 }

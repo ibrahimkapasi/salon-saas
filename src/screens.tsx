@@ -1,8 +1,8 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { addDays, dayStart, due, dues, inr, lastVisit, live, monthStart, preset, PRICE, DAY, staffMonth, sum, topServices, totals, trialLeft, TRIAL_DAYS, waLink, okPhone, okUpi, type Customer, type Entry, type Jama, type Kharcha, type ListName } from './core';
-import { Ic, Pic, Wa } from './icons';
+import { Google, Ic, Pic, Wa } from './icons';
 import { LANGS, type Key } from './i18n';
-import { data, draft, fdate, go, install, installEvt, isIos, label, loc, newDraft, put, route, say, setDraft, setS, sheet, standalone, swap, t, toast } from './store';
+import { cloud, data, draft, fdate, go, install, installEvt, isIos, label, loc, newDraft, put, route, say, setDraft, setS, sheet, standalone, swap, t, toast, waiting } from './store';
 import { Empty, Field, Seg, Top } from './ui';
 
 export const salon = () => data.settings.salon || 'SalonDesk';
@@ -10,18 +10,23 @@ export const cust = (id?: string): Customer | undefined => id ? data.customers.f
 export const hello = (c: Customer, body: string) => waLink(c.phone, t('w_hello', { n: c.name }) + body);
 export const openNew = () => { newDraft(); route.p === 'home' && !route.sheet ? go('new') : route.sheet ? swap({ p: 'new' }) : go('new'); };
 
+/** A plain link to the server, which sends the person on to Google. It needs internet, so say so instead of opening a blank page. */
+export const SignIn = ({ text }: { text: string }) => <a class="btn goog" href="/api/login" onClick={e => { if (!navigator.onLine) { e.preventDefault(); toast('waitNet', true); } }}><Google />{text}</a>;
+
 // ── First time ──
 export function Welcome() {
-  const [step, set] = useState(0), [type, setType] = useState('gents'), [shop, setShop] = useState(''), [owner, setOwner] = useState('');
+  const [step, set] = useState(cloud ? 1 : 0), [type, setType] = useState('gents'), [shop, setShop] = useState(''), [owner, setOwner] = useState(''), signed = !!cloud;
+  // Back from Google's page with no khata yet: the language is already chosen, so carry on from there.
+  useEffect(() => { if (signed) set(n => n || 1); }, [signed]);
   if (step === 0) return <main class="wel cover-bg"><div class="mark"><Pic n="cut" s={74} /><b>SalonDesk</b></div>
     <div class="langs">{LANGS.map(([k, n, hi]) => <button key={k} lang={k} onClick={() => { setS({ lang: k }); say(hi); set(1); }}><b>{n}</b><span>{hi}</span></button>)}</div></main>;
   if (step === 1) return <main class="wel cover-bg"><h1>{t('pickType')}</h1><div class="types">
     {([['gents', 'beard'], ['ladies', 'bridal'], ['unisex', 'cut']] as const).map(([k, p]) => <button key={k} onClick={() => { setType(k); set(2); }}><Pic n={p} s={72} /><b>{t(k)}</b><Ic n="fwd" /></button>)}</div>
-    <button class="link lt" onClick={() => set(0)}>{t('back')}</button></main>;
+    {!cloud && <SignIn text={t('haveKhata')} />}<button class="link lt" onClick={() => set(0)}>{t('back')}</button></main>;
   const go1 = (e: Event) => {
     e.preventDefault(); if (!shop.trim()) return toast('needName', true);
     put(...preset(type, Date.now()).map(s => ['services', s] as ['services', typeof s]));
-    setS({ salon: shop.trim(), owner: owner.trim(), ready: true, started: Date.now() });
+    setS({ salon: shop.trim(), owner: owner.trim(), ready: true, started: data.settings.started || Date.now() });
     navigator.storage?.persist?.().catch(() => {});
   };
   return <main class="wel cover-bg"><form onSubmit={go1}><h1>{t('yourShop')}</h1>
@@ -48,18 +53,22 @@ export function Line({ l, r, day }: Row & { day?: boolean }) {
     <span class="sumup"><b class={k ? 'out' : ''}>{k ? '−' : ''}{inr(e ? e.total : j ? j.amt : k!.amt)}</b><i class={`stamp ${e ? e.pay : j ? j.pay : 'out'}`}>{t(e ? e.pay : j ? j.pay : 'spent')}</i></span></button></li>;
 }
 
+/** Tells the owner, without being asked, whether the khata is safe online. */
+export const Safe = () => <p class={`safe ${waiting.size ? 'mut' : 'ok'}`}><Ic n={waiting.size ? 'cloud' : 'tick'} s={20} />{waiting.size ? t('pending', { n: waiting.size }) : t('allSafe')}</p>;
+
 export function Home() {
   const now = Date.now(), x = totals(data, dayStart(now)), rows = rowsFor(dayStart(now)), s = data.settings;
-  const backupDue = data.entries.length >= 10 && now - Math.max(s.backed, s.started) > 7 * DAY;
   return <><header class="cover cover-bg"><div class="who"><h1>{salon()}</h1><span>{fdate(now, { weekday: 'long', day: 'numeric', month: 'long' })}</span></div>
     <p>{t('received')}</p><strong class="huge">{inr(x.received)}</strong>
     <dl class="split"><div class="cash"><dt>{t('cash')}</dt><dd>{inr(x.cash)}</dd></div><div class="upi"><dt>{t('upi')}</dt><dd>{inr(x.upi)}</dd></div><div class="udhaar"><dt>{t('udhaar')}</dt><dd>{inr(x.udhaar)}</dd></div></dl></header>
     <main class="sheetpage">
       {!!s.pinReset && <div class="tip warn"><Ic n="lock" /><span>{t('resetOn')}</span><button onClick={() => setS({ pinReset: 0 })}>{t('stop')}</button></div>}
+      {cloud?.lost && <button class="tip warn" onClick={() => go('backup')}><Ic n="cloud" /><span>{t('signAgain')}</span><Ic n="fwd" /></button>}
       {!s.ratesSeen ? <button class="tip" onClick={() => go('rates')}><Ic n="tag" /><span>{t('checkRates')}</span><Ic n="fwd" /></button>
-        : backupDue ? <button class="tip" onClick={() => go('backup')}><Ic n="cloud" /><span>{t('backupDue')}</span><Ic n="fwd" /></button>
+        : !cloud && data.entries.length >= 3 ? <button class="tip" onClick={() => go('backup')}><Ic n="cloud" /><span>{t('signTitle')}</span><Ic n="fwd" /></button>
           : installEvt && rows.length > 0 ? <button class="tip" onClick={install}><Ic n="phone" /><span>{t('install')}</span><Ic n="fwd" /></button> : null}
       {rows.length ? <ol class="lines">{rows.map(r => <Line key={r.r.id} {...r} />)}</ol> : <Empty pic="chai"><b>{t('noEntry')}</b><p>{t('firstEntry')}</p></Empty>}
+      {cloud && !cloud.lost && <Safe />}
     </main></>;
 }
 

@@ -6,7 +6,8 @@ export default defineConfig({
   plugins: [preact(), VitePWA({
     registerType: 'prompt',
     includeAssets: ['icon.svg', 'apple-touch-icon.png'],
-    workbox: { globPatterns: ['**/*.{js,css,html,svg,png,woff2}'] },
+    // Sign-in pages must reach the server, not the saved copy of the app.
+    workbox: { globPatterns: ['**/*.{js,css,html,svg,png,woff2}'], navigateFallbackDenylist: [/^\/api\//] },
     manifest: {
       id: '/', name: 'SalonDesk: सैलून का खाता', short_name: 'SalonDesk', description: 'सैलून का रोज़ का हिसाब और उधार, फ़ोन में', lang: 'hi', start_url: '/', scope: '/',
       display: 'standalone', orientation: 'portrait', theme_color: '#8E1B1F', background_color: '#8E1B1F', categories: ['business'],
